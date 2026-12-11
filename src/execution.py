@@ -21,6 +21,14 @@ from .planning import path_length
 from .algorithms.replanning import RiskResourceReplanner
 
 
+def _charge_before_drive(drive, vehicle, charge_candidates):
+    if drive is None or drive.action != "drive":
+        return False
+    return any(g.action == "charge" and g.ugv_id == vehicle.ugv_id
+               and g.target_node == vehicle.node_id and g.end_time_min <= drive.start_time_min + 1e-7
+               for g in charge_candidates)
+
+
 def _shadow(simulation: object) -> object:
     """功能：构造环境私有动作推演副本，未来计量和发现结果不进入算法观测。
     参数：simulation 为当前执行器。
@@ -59,6 +67,8 @@ def run_event_simulation(simulation: object, *, task_releases: tuple[tuple[float
     """
 
     sim = simulation
+    tripal_execution = sim.scheduler.algorithm.name == "graph_ppo_rolling_alns"
+    last_stalled_dispatch = None
     queue, serial = [], count()
     active_uavs, active_ugvs, reserved = {}, {}, set()
     recovery_locks = {}  # 车辆到达后也必须等待已启动回收的 UAV 真正落车。
@@ -675,7 +685,8 @@ def run_event_simulation(simulation: object, *, task_releases: tuple[tuple[float
                 drive_gene = first.get(plan.ugv_id)
                 held = any(carrier == plan.ugv_id and (not recovery_policy or node != plan.rendezvous_node)
                            for carrier, node in escape_commitments.values())
-                charge_first = any(g.action == "charge" and g.ugv_id == plan.ugv_id and g.target_node == vehicle.node_id and drive_gene and g.end_time_min <= drive_gene.start_time_min + 1e-7 for g in pending_genes)
+                # 车辆只等待下一步即应充电的飞机。尚有前置任务的充电基因不能占用当前停车点。
+                charge_first = _charge_before_drive(drive_gene, vehicle, first.values() if tripal_execution else pending_genes)
                 matching_drive = drive_gene and drive_gene.action == "drive" and (
                     not recovery_policy or drive_gene.target_node == plan.rendezvous_node)
                 if vehicle.node_id != plan.rendezvous_node and matching_drive and plan.ugv_id not in active_genes and not held and not charge_first:
@@ -733,6 +744,18 @@ def run_event_simulation(simulation: object, *, task_releases: tuple[tuple[float
             if any(g.gene_id in completed_gene_ids for g in first.values()):
                 continue
         if not queue:
+            if (tripal_execution and not final_recovery and pending_genes and not active_genes
+                    and last_stalled_dispatch != dispatch_rounds):
+                last_stalled_dispatch = dispatch_rounds
+                sim._record("execution_recovery", "scheduler", current_time, reason="stalled_published_plan",
+                            pending_gene_ids=[g.gene_id for g in pending_genes],
+                            vehicle_nodes={v.ugv_id: v.node_id for v in sim.scenario.ugvs},
+                            remaining_task_ids=[c.cell_id for c in remaining_all])
+                sim.scheduler.last_individual = replace(sim.scheduler.last_individual, genes=(),
+                                                       unassigned_task_ids=tuple(c.cell_id for c in remaining_all))
+                pending_genes = []
+                trigger_reasons.add("stalled_published_plan")
+                continue
             if recovery_policy and not final_recovery:
                 reason = recovery_policy.stalled(current_time, escape_commitments, pending_genes)
                 if reason:

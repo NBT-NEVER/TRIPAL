@@ -23,10 +23,23 @@ from src.problem_model import EnergyServices, PlanningInput, PlanningModel, Reco
 from src.algorithms.rolling import RollingMultiTaskAlgorithm, ThreeLayerScheduler
 from src.simulation import SearchRescueSimulation
 from src.algorithms.replanning import RiskResourceReplanner
+from src.execution import _charge_before_drive
 from tests.test_system import StructuralEnergyEstimator, ENERGY_RUNTIME_AVAILABLE
 
 
 class CompleteEncodingTests(unittest.TestCase):
+    def test_charge_priority_at_prague_stop(self):
+        vehicle = UGVState("UGV-2", "N160")
+        drive = ChromosomeGene("drive", "", "road", "", "UGV-2", 3, "drive",
+                              target_node="N172", start_time_min=7228.52)
+        search = ChromosomeGene("search", "S01", "point_search", "UAV-1", "UGV-2", 1, "execute",
+                                target_node="N156", end_time_min=6994.63)
+        charge = replace(search, gene_id="charge", sequence=3, action="charge",
+                         target_node="N160", end_time_min=7218.24)
+        self.assertFalse(_charge_before_drive(drive, vehicle, [search]))
+        self.assertTrue(_charge_before_drive(drive, vehicle, [charge]))
+        self.assertFalse(_charge_before_drive(drive, vehicle, [replace(charge, target_node="N156")]))
+
     def test_coverage_segments_preserve_entire_original_path(self):
         """功能：验证覆盖分段没有删减扫掠航迹或降低检测密度。
         参数：无。
