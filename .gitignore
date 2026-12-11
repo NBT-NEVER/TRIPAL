@@ -1,0 +1,8 @@
+!/out/
+
+# Local simulation outputs and caches
+out/
+results/
+run_artifacts/
+__pycache__/
+*.pyc

@@ -1,0 +1,4 @@
+/out/** -text
+/out/**/scenario_results/*.json filter=lfs diff=lfs merge=lfs -text
+/out/logs/run.log filter=lfs diff=lfs merge=lfs -text
+/out/logs/remote/run.log filter=lfs diff=lfs merge=lfs -text
