@@ -10,7 +10,7 @@
 from __future__ import annotations
 
 from copy import copy, deepcopy
-from dataclasses import replace
+from dataclasses import asdict, replace
 import heapq
 from itertools import count
 from time import perf_counter
@@ -51,7 +51,7 @@ def _shadow(simulation: object) -> object:
     return shadow
 
 
-def run_event_simulation(simulation: object, *, task_releases: tuple[tuple[float, SearchCell], ...] = (), recovery_policy=None) -> dict[str, object]:
+def run_event_simulation(simulation: object, *, task_releases: tuple[tuple[float, SearchCell], ...] = (), recovery_policy=None, energy_meter=None) -> dict[str, object]:
     """功能：事件驱动执行完整未来规划，只启动当前可用资源的首项动作。
     参数：simulation 提供物理动作执行器、真值环境和算法接口。
     返回：结构化结果；已启动动作完成后才提交状态与计量观测。
@@ -138,8 +138,10 @@ def run_event_simulation(simulation: object, *, task_releases: tuple[tuple[float
             # 在线窗口仍完整提交给 RLS，但执行状态的实际电量不能低于安全储备线。
             # 动作结束时若累计观测能耗超出预算，超出部分由 energy_limited 记录，
             # 后续重规划安排返航或补能。
-            if recovery_policy:
-                recovery_policy.consume(aircraft, measured, time)
+            if energy_meter:
+                balance = energy_meter.debit(actor, measured, time)
+            if recovery_policy and energy_meter:
+                aircraft.battery_wh = balance
             else:
                 aircraft.battery_wh = max(sim.config.uav_reserve_wh, aircraft.battery_wh - measured)
             action["last_observation_time"] = float(time)
@@ -152,7 +154,8 @@ def run_event_simulation(simulation: object, *, task_releases: tuple[tuple[float
             exceeds_limit = predicted_total > action.get("energy_limit_wh", float("inf")) + 1e-7
             # 已启动动作不可抢占：95%上界只用于风险触发和日志，任务结束状态用当前在线均值投影，
             # 避免把尚未完成的承诺动作提前扣成不可行，从而丢失“完成后优先返航”基因。
-            action["projection"].battery_wh = max(0.0, aircraft.battery_wh - remaining.mean_wh)
+            projected = aircraft.battery_wh - remaining.mean_wh
+            action["projection"].battery_wh = projected if recovery_policy and energy_meter else max(0.0, projected)
             escape = recovery_forecasts.get(actor)
             reserve_margin = action["projection"].battery_wh - sim.config.uav_reserve_wh - (escape.energy.upper_wh if escape else 0.0)
             action["remaining_forecast"] = RemainingActionEnergy(actor, float(time), action["seconds_remaining"], action["baseline_remaining"], remaining.mean_wh, remaining.upper_wh, aircraft.battery_wh, reserve_margin)
@@ -391,6 +394,8 @@ def run_event_simulation(simulation: object, *, task_releases: tuple[tuple[float
                     )
                     if charged_wh > 0.0:
                         real.battery_wh = min(sim.config.uav_capacity_wh(uav_id), real.battery_wh + charged_wh)
+                        if energy_meter:
+                            energy_meter.charge(uav_id, charged_wh, current_time)
                     real.energy_history = sorted(set(observed_history + real.energy_history))
                     sim.path_history[uav_id].extend(environment.path_history[uav_id][1:])
                     model_key = sim.energy.adapter._normalize_model_id(uav_id)
@@ -499,8 +504,10 @@ def run_event_simulation(simulation: object, *, task_releases: tuple[tuple[float
             if uav.airborne and wait > 1e-7:
                 baseline, energy, _ = sim._simulate_uav_energy(uav, (uav.position, uav.position), wait * 60, speed_mps=0.0)
                 before = uav.battery_wh
-                if recovery_policy:
-                    recovery_policy.consume(uav, energy, current_time)
+                if energy_meter:
+                    balance = energy_meter.debit(uav.uav_id, energy, current_time)
+                if recovery_policy and energy_meter:
+                    uav.battery_wh = balance
                 else:
                     uav.battery_wh = max(sim.config.uav_reserve_wh, uav.battery_wh - energy)
                 uav.energy_history.append((current_time, uav.battery_wh))
@@ -526,6 +533,9 @@ def run_event_simulation(simulation: object, *, task_releases: tuple[tuple[float
                 ugv.available_time_min = max(ugv.available_time_min, active_genes[ugv.ugv_id].end_time_min)
         before_events, before_covered = metrics_event_index, metrics_covered
         if trigger_reasons:
+            if energy_meter and round_index >= sim.config.max_rounds:
+                stop_reason = "max_rounds"
+                break
             round_index += 1
             remaining = [] if final_recovery else [cell for cell in remaining_all if cell.cell_id not in reserved]
             sim.scheduler.decision_time_min = current_time
@@ -579,12 +589,17 @@ def run_event_simulation(simulation: object, *, task_releases: tuple[tuple[float
             sim.chromosome_history.append({"round": round_index, "decision_time_min": solver_start, "published_time_min": current_time, "phase": sim.scheduler.planning_history[-1]["phase"], **sim.scheduler.last_individual.to_dict()})
             pending_genes = [g for g in sim.scheduler.last_individual.genes if not g.committed and g.gene_id not in completed_gene_ids]
             if trigger_reasons:
+                if energy_meter:
+                    sim.chromosome_history[-1]["superseded_before_dispatch"] = sorted(trigger_reasons)
                 # 求解期间又出现全局事件，先吸收新约束，不发布过期解。
                 continue
             if recovery_policy:
                 pending_genes = recovery_policy.publish(
                     pending_genes, current_time, active_uavs, active_ugvs, recovery_locks,
                     escape_commitments, recovery_forecasts)
+            if energy_meter:
+                sim.chromosome_history[-1]["dispatch_genes"] = [asdict(g) for g in pending_genes]
+                sim.chromosome_history[-1]["recovery_commitments"] = [asdict(c) for c in recovery_forecasts.values()]
 
         # 按每个平台的下一基因推进完整染色体；普通任务完成不会调用solve。
         first = {}
@@ -753,12 +768,20 @@ def run_event_simulation(simulation: object, *, task_releases: tuple[tuple[float
             trigger_reasons.add("no_dispatch_progress")
             continue
     # 到达求解次数上限后仍逐窗提交计量，既定车辆目的地只在边界修复路径。
-    while queue:
+    while queue and not (energy_meter and stop_reason == "max_rounds" and round_index >= sim.config.max_rounds):
         advance()
     if len(sim.covered_cells) == len(sim.scenario.cells) and all(not u.airborne for u in sim.scenario.uavs):
         stop_reason = "all_search_tasks_completed"
     sim.events.sort(key=lambda e: float(e["time_min"]))
     result = sim._build_result(stop_reason)
+    if energy_meter:
+        result["final_execution_state"] = {
+            "time_min": current_time, "planning_rounds": round_index, "dispatch_rounds": dispatch_rounds,
+            "pending_genes": [asdict(g) for g in pending_genes],
+            "active_genes": {actor: asdict(g) for actor, g in active_genes.items()},
+            "recovery_commitments": [asdict(c) for c in recovery_forecasts.values()],
+            "pending_replan_reasons": sorted(trigger_reasons),
+        }
     result["event_statistics"] = {
         "energy_observation_count": sum(e["event"] in {"uav_energy_observation", "ugv_energy_observation"} for e in sim.events),
         "planning_call_count": len(sim.scheduler.planning_history),
