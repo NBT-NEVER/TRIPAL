@@ -22,7 +22,7 @@ from matplotlib.lines import Line2D
 from matplotlib.patches import Patch, Polygon, Rectangle
 from matplotlib.collections import LineCollection
 from matplotlib.colors import Normalize
-from matplotlib.cm import ScalarMappable, get_cmap
+from matplotlib.cm import ScalarMappable
 
 from config import BATCH_CSV, BATCH_MAP_DIR, BATCH_MAP_VIZ_DIR, DATA_DIR, TERRAIN_DIR
 from .models import Point
@@ -180,7 +180,7 @@ def save_scenario_overview(
         values = [value for edge in scenario.edges for value in edge.elevation_m]
         vmin, vmax = (min(values), max(values)) if values else (0.0, 1.0)
     norm = Normalize(vmin=vmin, vmax=max(vmax, vmin + 1e-6))
-    cmap = get_cmap("turbo")
+    cmap = plt.get_cmap("turbo")
     if terrain is not None:
         axis.contour(*_terrain_contour_grid(terrain), levels=np.linspace(vmin, vmax, 18), colors="#7f8c8d", linewidths=0.45, alpha=0.75, zorder=1)
     blocked = scenario.blocked_edges
@@ -308,7 +308,7 @@ def save_map_only(
         values = [value for edge in scenario.edges for value in edge.elevation_m]
         vmin, vmax = (min(values), max(values)) if values else (0.0, 1.0)
     norm = Normalize(vmin=vmin, vmax=max(vmax, vmin + 1e-6))
-    cmap = get_cmap("turbo")
+    cmap = plt.get_cmap("turbo")
     figure, axis = plt.subplots(figsize=(11, 7), dpi=180)
     if terrain is not None:
         x_grid, y_grid, elevation = _terrain_contour_grid(terrain)
