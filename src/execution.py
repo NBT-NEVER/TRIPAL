@@ -51,7 +51,7 @@ def _shadow(simulation: object) -> object:
     return shadow
 
 
-def run_event_simulation(simulation: object, *, task_releases: tuple[tuple[float, SearchCell], ...] = ()) -> dict[str, object]:
+def run_event_simulation(simulation: object, *, task_releases: tuple[tuple[float, SearchCell], ...] = (), recovery_policy=None) -> dict[str, object]:
     """功能：事件驱动执行完整未来规划，只启动当前可用资源的首项动作。
     参数：simulation 提供物理动作执行器、真值环境和算法接口。
     返回：结构化结果；已启动动作完成后才提交状态与计量观测。
@@ -138,7 +138,10 @@ def run_event_simulation(simulation: object, *, task_releases: tuple[tuple[float
             # 在线窗口仍完整提交给 RLS，但执行状态的实际电量不能低于安全储备线。
             # 动作结束时若累计观测能耗超出预算，超出部分由 energy_limited 记录，
             # 后续重规划安排返航或补能。
-            aircraft.battery_wh = max(sim.config.uav_reserve_wh, aircraft.battery_wh - measured)
+            if recovery_policy:
+                recovery_policy.consume(aircraft, measured, time)
+            else:
+                aircraft.battery_wh = max(sim.config.uav_reserve_wh, aircraft.battery_wh - measured)
             action["last_observation_time"] = float(time)
             aircraft.energy_history.append((float(time), aircraft.battery_wh))
             action["baseline_remaining"] = max(0.0, action["baseline_remaining"] - base)
@@ -402,6 +405,10 @@ def run_event_simulation(simulation: object, *, task_releases: tuple[tuple[float
                     if gene:
                         completed_gene_ids.add(gene.gene_id)
                     if task.reposition_only:
+                        if recovery_policy and uav_id in recovery_policy.returning:
+                            recovery_policy.returning.discard(uav_id)
+                            trigger_reasons.add("safe_recovery_completed")
+                            triggered = True
                         escape_commitments.pop(uav_id, None)
                         recovery_forecasts.pop(uav_id, None)
                         forced_recovery.discard(uav_id)
@@ -491,7 +498,10 @@ def run_event_simulation(simulation: object, *, task_releases: tuple[tuple[float
             if uav.airborne and wait > 1e-7:
                 baseline, energy, _ = sim._simulate_uav_energy(uav, (uav.position, uav.position), wait * 60, speed_mps=0.0)
                 before = uav.battery_wh
-                uav.battery_wh = max(sim.config.uav_reserve_wh, uav.battery_wh - energy)
+                if recovery_policy:
+                    recovery_policy.consume(uav, energy, current_time)
+                else:
+                    uav.battery_wh = max(sim.config.uav_reserve_wh, uav.battery_wh - energy)
                 uav.energy_history.append((current_time, uav.battery_wh))
                 sim._record("uav_hover_wait", uav.uav_id, current_time, wait_minutes=wait, actual_energy_wh=energy, baseline_energy_wh=baseline, reason="decision_wait")
                 record_wait_energy(uav, energy, before)
@@ -570,6 +580,10 @@ def run_event_simulation(simulation: object, *, task_releases: tuple[tuple[float
             if trigger_reasons:
                 # 求解期间又出现全局事件，先吸收新约束，不发布过期解。
                 continue
+            if recovery_policy:
+                pending_genes = recovery_policy.publish(
+                    pending_genes, current_time, active_uavs, active_ugvs, recovery_locks,
+                    escape_commitments, recovery_forecasts)
 
         # 按每个平台的下一基因推进完整染色体；普通任务完成不会调用solve。
         first = {}
@@ -592,7 +606,7 @@ def run_event_simulation(simulation: object, *, task_releases: tuple[tuple[float
                 continue
             vehicle = next(g for g in sim.scenario.ugvs if g.ugv_id == gene.ugv_id)
             if gene.action == "drive":
-                if gene.ugv_id in recovery_locks:
+                if gene.ugv_id in recovery_locks and (not recovery_policy or recovery_locks[gene.ugv_id]["target"] != gene.target_node):
                     continue
                 if vehicle.node_id == gene.target_node:
                     pending_genes.remove(gene)
@@ -643,9 +657,12 @@ def run_event_simulation(simulation: object, *, task_releases: tuple[tuple[float
             departing = {g.uav_id for g in ready if g.action in {"execute", "assist"}}
             if not busy_vehicle:
                 drive_gene = first.get(plan.ugv_id)
-                held = any(carrier == plan.ugv_id for carrier, _ in escape_commitments.values())
+                held = any(carrier == plan.ugv_id and (not recovery_policy or node != plan.rendezvous_node)
+                           for carrier, node in escape_commitments.values())
                 charge_first = any(g.action == "charge" and g.ugv_id == plan.ugv_id and g.target_node == vehicle.node_id and drive_gene and g.end_time_min <= drive_gene.start_time_min + 1e-7 for g in pending_genes)
-                if vehicle.node_id != plan.rendezvous_node and drive_gene and drive_gene.action == "drive" and plan.ugv_id not in active_genes and not held and not charge_first:
+                matching_drive = drive_gene and drive_gene.action == "drive" and (
+                    not recovery_policy or drive_gene.target_node == plan.rendezvous_node)
+                if vehicle.node_id != plan.rendezvous_node and matching_drive and plan.ugv_id not in active_genes and not held and not charge_first:
                     start_drive(plan, departing)
                     types.add("drive")
                     started_drives += 1
@@ -700,6 +717,13 @@ def run_event_simulation(simulation: object, *, task_releases: tuple[tuple[float
             if any(g.gene_id in completed_gene_ids for g in first.values()):
                 continue
         if not queue:
+            if recovery_policy and not final_recovery:
+                reason = recovery_policy.stalled(current_time, escape_commitments, pending_genes)
+                if reason:
+                    trigger_reasons.add(reason)
+                    continue
+                stop_reason = "recovery_failed"
+                break
             stop_reason = "max_rounds" if final_recovery else "no_feasible_plan"
             break
         advance()
@@ -723,6 +747,8 @@ def run_event_simulation(simulation: object, *, task_releases: tuple[tuple[float
         # 当前未来染色体已经无法继续执行。立即取消等待并重规划，避免每轮只消耗悬停电量。
         waiting_only = bool(active_uavs) and all(action.get("task") is None for action in active_uavs.values())
         if not dispatched and not started_drives and waiting_only and not active_ugvs:
+            if recovery_policy:
+                recovery_policy.log(current_time, "hover_without_dispatch")
             trigger_reasons.add("no_dispatch_progress")
             continue
     # 到达求解次数上限后仍逐窗提交计量，既定车辆目的地只在边界修复路径。
