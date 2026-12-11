@@ -223,6 +223,7 @@ def run_event_simulation(simulation: object, *, task_releases: tuple[tuple[float
 
     def start_uav(plan: object, task: object) -> None:
         environment = _shadow(sim)
+        environment.allow_reserve_use = recovery_policy is not None
         uav = next(u for u in sim.scenario.uavs if u.uav_id == task.uav_id)
         ugv = next(g for g in sim.scenario.ugvs if g.ugv_id == plan.ugv_id)
         vehicle_action = active_ugvs.get(plan.ugv_id)

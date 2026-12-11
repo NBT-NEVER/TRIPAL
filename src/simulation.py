@@ -445,7 +445,8 @@ class SearchRescueSimulation:
             # 当前任务不可抢占，但任务完成后必须优先返航。无论是搜索还是回收，
             # 实际扣电都不能穿过 90 Wh 储备线；超出部分作为在线能耗超限记录，
             # 由后续全局重规划安排补能或安全回收。
-            actual_energy = min(raw_actual_energy, max(0.0, available_before))
+            discharge_limit = uav.battery_wh if getattr(self, "allow_reserve_use", False) else available_before
+            actual_energy = min(raw_actual_energy, max(0.0, discharge_limit))
             battery_before = uav.battery_wh
             uav.available_time_min = air_arrival + hover_wait
             if task.reposition_only and not docked:
