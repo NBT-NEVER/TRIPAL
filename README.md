@@ -4,7 +4,7 @@ TRIPAL（TCN–RLS-Informed Hierarchical Air–Ground Planning with Graph PPO an
 
 ## 运行与结果
 
-在本目录执行 `python main.py --batch`（或 `python main.py`），从 compare/20 的 SQLite 归档提取 TRIPAL 以最短完工时间为单目标的 20 条记录。入口按 `D:/Python-files/UAV-UGV-energy/collaborative search and rescue/data/2.0/test/new-city/index.csv` 逐图核验场景和地形摘要，同时核验部署权重。导出的 CSV 与 JSON 位于 `out/batch_test_20`。[本次结果](out/outreadme.md) · [11 种算法对比](../compare/20/B_结果分析.md)
+在本目录执行 `python main.py`（等价于 `--batch`）。程序读取 20.1 正式归档中 TRIPAL 的 100 份原始调度输出（20 张地图 × 5 个单目标），按 manifest 校验后提炼摘要，生成 17 张跨图分析图、20 组逐图过程图和汇总表，输出到 `out/batch_test_20`。归档根目录默认为 `S:/python-data-results/collaborative search and rescue/compare/result/20.1`，可用 `SAR_RESULT_ARCHIVE` 覆盖。`--refresh-digests` 强制重新解压校验，`--skip-map-figures` 只画跨图分析图。实现见 [src/result_archive.py](src/result_archive.py) 和 [src/result_figures.py](src/result_figures.py)。[结果分析与图表索引](out/outreadme.md) · [11 种算法对比](../compare/show/README.md)
 
 原版 TRIPAL 2.0 采用连续三窗能耗风险触发，部署使用以下两份 200 图训练权重。默认路径由 [config.py](config.py) 定义。
 

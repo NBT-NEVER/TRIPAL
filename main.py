@@ -46,9 +46,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--no-plots", action="store_true", help="单场景不生成图片；批量模式仍保存每张地图的规定结果图")
     parser.add_argument("--scenario", help="训练时指定一张城市地图，仿真时指定一张原始测试地图")
     mode_group = parser.add_mutually_exclusive_group()
-    mode_group.add_argument("--batch", action="store_true", help="从 compare 归档更新 20 张 new-city 测试结果（默认模式）")
+    mode_group.add_argument("--batch", action="store_true", help="校验 20.1 归档中 TRIPAL 的原始调度输出并重绘 20 图分析图表（默认模式）")
     mode_group.add_argument("--single", action="store_true", help="只运行一个场景；未指定 --scenario 时使用默认场景")
-    mode_group.add_argument("--render-archive", type=Path, metavar="TEST_DIR", help="复绘远端 20 图归档，指定含 index.csv 的测试集目录")
     mode_group.add_argument("--train-ppo", type=int, metavar="EPISODES", help="用完整场景规划回合离线训练图PPO")
     mode_group.add_argument("--train-rolling", type=int, nargs="+", metavar="EPISODES", help="滚动训练回合数，接受一个统一值或按顺序指定四阶段")
     parser.add_argument("--training-rounds", type=int, default=2, help="PPO训练轮数，每轮执行指定回合数")
@@ -63,6 +62,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--quiet", action="store_true", help="关闭详细终端进度输出，仅保留最终汇总")
     parser.add_argument("--workers", type=int, default=3, help="批量独立场景并行进程数，单进程可设1")
     parser.add_argument("--resume", action="store_true", help="续跑配置一致的离线训练或批量仿真")
+    parser.add_argument("--refresh-digests", action="store_true", help="批量模式下忽略已有摘要，重新解压校验全部原始结果")
+    parser.add_argument("--skip-map-figures", action="store_true", help="批量模式只绘制跨图分析图")
     return parser.parse_args()
 
 
@@ -87,17 +88,15 @@ def main() -> None:
 
     # args 保存解析后的命令行参数，例如随机种子、置信度和运行模式。
     args = parse_args()
-    if args.render_archive is not None:
-        from src.archive_visualization import render_archive
-
-        render_archive(args.render_archive, args.workers)
-        return
     if (args.batch or not any((args.single, args.scenario, args.train_ppo is not None,
                                   args.train_rolling is not None, args.compare_confidence))):
-        from src.compare_results import export_completion_results
-        summary = export_completion_results()
-        print(f"TRIPAL 已完成 {summary['completed_count']}/{summary['scenario_count']} 张 new-city 地图，"
-              f"平均完工时间 {summary['mean_mission_completion_time_min']:.2f} min")
+        from src.result_archive import extract_archive
+        from src.result_figures import render_all
+        rows = extract_archive(workers=min(args.workers, 2), force=args.refresh_digests)
+        written = render_all(maps=not args.skip_map_figures)
+        primary = [row for row in rows if row["objective"] == "mission_completion_time_min"]
+        average = sum(row["mission_completion_time_min"] for row in primary) / len(primary)
+        print(f"TRIPAL 已校验 {len(rows)} 份原始结果，完工时间目标平均 {average:.2f} min，生成图表 {len(written)} 张")
         return
     if not 0.5 < args.confidence < 1.0:
         raise ValueError("confidence 必须位于 (0.5, 1.0) 区间")

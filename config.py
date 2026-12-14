@@ -95,13 +95,11 @@ FINAL_VIZ_DIR = SINGLE_SCENARIO_DIR
 # 十图按需补能指标图及任务结果总览。
 BATCH_PERFORMANCE_FIGURE = BATCH_DIR / "00_scenario_performance_comparison.png"
 BATCH_CONTACT_FIGURE = BATCH_DIR / "00_ten_scenario_contact_sheet.png"
-# 对比算法位于 1.1 同级目录；正式结果与图表分开保存。
-COMPARE_ROOT = PROJECT_ROOT.parent / "compare"
-COMPARE_DATABASE = COMPARE_ROOT / "20/out/batch_metadata/results.sqlite3"
-COMPARE_INPUT_HASHES = COMPARE_DATABASE.with_name("input_sha256.json")
-COMPARE_RESULT_DIR = COMPARE_ROOT / "results"
-COMPARE_OUT_DIR = COMPARE_ROOT / "out"
-COMPARE_FIGURE_DIR = COMPARE_OUT_DIR / "figures"
+# 20.1 正式归档：TRIPAL 原始调度输出位于 algorithm_runs/TRIPAL/<地图>/objective_<目标>/seed_<种子>/。
+RESULT_ARCHIVE_ROOT = Path(os.environ.get(
+    "SAR_RESULT_ARCHIVE",
+    "S:/python-data-results/collaborative search and rescue/compare/result/20.1",
+))
 # 仅地图图表目录；背景为等高线，道路使用全局海拔色标。
 MAPS_ONLY_DIR = BATCH_DIR / "maps_only"
 # 根目录单场景兼容产物；批量模式统一使用第 1 张默认地图刷新。
@@ -277,10 +275,6 @@ def ensure_directories() -> None:
         UAV_MODEL_DIR,
         UGV_MODEL_DIR,
         ENERGY_DEPLOYED_DATA_DIR,
-        COMPARE_ROOT,
-        COMPARE_RESULT_DIR,
-        COMPARE_OUT_DIR,
-        COMPARE_FIGURE_DIR,
     ):
         path.mkdir(parents=True, exist_ok=True)
 

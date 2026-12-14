@@ -1249,6 +1249,24 @@ def save_test_visualizations(scenario: Scenario, result: dict[str, object], outp
     _save_motion_gif(scenario, result, output_dir / "10_motion_energy.gif")
 
 
+def save_archive_map_figures(scenario: Scenario, result: dict[str, object], output_dir: Path) -> None:
+    """功能：由归档摘要绘制单图轨迹和调度图。
+    参数：scenario 为场景，result 为 result_archive 摘要，output_dir 为该地图目录。
+    返回：无，写入 01–03 三张轨迹图。
+    调用位置：result_figures.render_map。
+    """
+
+    _configure_fonts()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    for name, plot, args in (
+        ("01_mission_result.png", _save_map, (scenario, result)),
+        ("02_ugv_road_paths.png", _save_ugv_paths, (scenario, result)),
+        ("03_uav_air_paths.png", _save_uav_paths, (scenario, result)),
+    ):
+        plot(*args, output_dir / name)
+        collect()
+
+
 def save_final_visualizations(
     scenario: Scenario,
     result: dict[str, object],
